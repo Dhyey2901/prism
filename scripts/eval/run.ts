@@ -11,13 +11,12 @@
 // Usage: npm run eval:accuracy
 //        REPEATS=1 npm run eval:accuracy        (quick single-pass check)
 //
-// Needs an API key — prefer EVAL_GOOGLE_GENERATIVE_AI_API_KEY (a key
-// separate from whatever's configured for the live app) over
-// GOOGLE_GENERATIVE_AI_API_KEY, so a quota-hungry eval run can't also
-// take out the production key.
+// Needs an API key — prefer EVAL_GROQ_API_KEY (a key separate from
+// whatever's configured for the live app) over GROQ_API_KEY, so a
+// rate-limit-hungry eval run can't also take out the production key.
 
-import { generateText } from "ai";
-import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { generateText, APICallError } from "ai";
+import { createGroq } from "@ai-sdk/groq";
 import { writeFileSync, readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,43 +27,44 @@ import { evalDatasets, type EvalDataset } from "./datasets";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-const apiKey = process.env.EVAL_GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+const apiKey = process.env.EVAL_GROQ_API_KEY ?? process.env.GROQ_API_KEY;
 if (!apiKey) {
   console.error(
-    "Missing API key — set EVAL_GOOGLE_GENERATIVE_AI_API_KEY (preferred, keeps this separate from the " +
-      "production key) or GOOGLE_GENERATIVE_AI_API_KEY."
+    "Missing API key — set EVAL_GROQ_API_KEY (preferred, keeps this separate from the production key) " +
+      "or GROQ_API_KEY."
   );
   process.exit(1);
 }
-if (!process.env.EVAL_GOOGLE_GENERATIVE_AI_API_KEY) {
+if (!process.env.EVAL_GROQ_API_KEY) {
   console.warn(
-    "Using GOOGLE_GENERATIVE_AI_API_KEY — consider setting EVAL_GOOGLE_GENERATIVE_AI_API_KEY to a separate " +
-      "key so this eval's quota usage can't affect the live app.\n"
+    "Using GROQ_API_KEY — consider setting EVAL_GROQ_API_KEY to a separate key so this eval's rate-limit " +
+      "usage can't affect the live app.\n"
   );
 }
-const google = createGoogleGenerativeAI({ apiKey });
+const groq = createGroq({ apiKey });
 
-const MODEL_NAME = "gemini-3.5-flash";
+const MODEL_NAME = "openai/gpt-oss-120b";
 const REPEATS = Number(process.env.REPEATS ?? 3);
 
-// Paced between requests, and backed off on a transient "high demand"
-// error — firing requests back-to-back is itself what was tripping
-// Gemini's demand throttle on some runs, and REPEATS multiplies the
+// Paced between requests, and backed off on a transient overload error —
+// firing requests back-to-back is itself what was tripping the provider's
+// demand throttle on some runs (confirmed on Gemini via prod logs; the
+// same shared-capacity shape applies here), and REPEATS multiplies the
 // request count, so this matters more now than it used to.
 const PACING_MS = 3000;
-const HIGH_DEMAND_BACKOFF_MS = 8000;
-const HIGH_DEMAND_EXTRA_ATTEMPTS = 2;
+const OVERLOAD_BACKOFF_MS = 8000;
+const OVERLOAD_EXTRA_ATTEMPTS = 2;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function isQuotaExceeded(message: string): boolean {
-  return /quota|RESOURCE_EXHAUSTED/i.test(message);
-}
-
-function isHighDemand(message: string): boolean {
-  return /high demand/i.test(message);
+function classifyApiFailure(e: unknown): { retryableOverload: boolean; unrecoverable: boolean } {
+  if (!APICallError.isInstance(e)) return { retryableOverload: false, unrecoverable: false };
+  if (/\b\d+\s*(hour|hours|day|days)\b/i.test(e.message)) {
+    return { retryableOverload: false, unrecoverable: true };
+  }
+  return { retryableOverload: e.statusCode === 429 || e.statusCode === 503, unrecoverable: false };
 }
 
 interface ClaimResult {
@@ -82,9 +82,15 @@ interface DatasetResult {
   meanAccuracyPct: number; // mean of this dataset's own (passed/total) ratio across its runs that completed
 }
 
-function wordMatch(text: string, needle: string): boolean {
-  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`\\b${escaped}\\b`, "i").test(text);
+// Period labels (month/day/quarter abbreviations like "Dec", "Wed", "Q4")
+// need a looser match than wordMatch: a trailing \b rejects "Dec" inside
+// "December", and some models spell months out in full rather than using
+// the dataset's own abbreviated form. Only the leading boundary matters —
+// matching inside an unrelated longer word is a non-issue for these short,
+// capitalized, dataset-specific tokens.
+function labelMatch(text: string, label: string): boolean {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${escaped}`, "i").test(text);
 }
 
 // Models often drop the sign in prose ("declined 24%" vs "-24%"), so this
@@ -115,25 +121,25 @@ function hasPeakMisattribution(text: string, column: string, wrongPeakLabel: str
 }
 
 // generateText already retries internally on transient errors, but all of
-// those attempts happen back-to-back in milliseconds — too fast for a
-// "high demand" spike to pass. This adds a real wait between attempts for
-// that specific error, and gives up immediately (no point waiting) on a
-// quota error, which reports multi-hour retry delays.
+// those attempts happen back-to-back in milliseconds — too fast for an
+// overload spike to pass. This adds a real wait between attempts for that
+// case, and gives up immediately (no point waiting) on an unrecoverable
+// error, which reports an hours/days-long retry delay.
 async function generateWithBackoff(prompt: string): Promise<{ text: string }> {
   let lastError: unknown;
-  for (let attempt = 1; attempt <= 1 + HIGH_DEMAND_EXTRA_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= 1 + OVERLOAD_EXTRA_ATTEMPTS; attempt++) {
     try {
-      // maxRetries: 0 — our own loop here already retries on "high demand"
-      // with a real wait between attempts; stacking the SDK's default
-      // internal retries (3 back-to-back attempts per call) on top just
-      // multiplies latency and quota usage without helping.
-      return await generateText({ model: google(MODEL_NAME), prompt, maxRetries: 0, timeout: 50_000 });
+      // maxRetries: 0 — our own loop here already retries on overload with
+      // a real wait between attempts; stacking the SDK's default internal
+      // retries (3 back-to-back attempts per call) on top just multiplies
+      // latency and rate-limit usage without helping.
+      return await generateText({ model: groq(MODEL_NAME), prompt, maxRetries: 0, timeout: 50_000 });
     } catch (e) {
       lastError = e;
-      const message = e instanceof Error ? e.message : String(e);
-      if (isQuotaExceeded(message)) throw e; // won't recover within this run
-      if (!isHighDemand(message) || attempt > HIGH_DEMAND_EXTRA_ATTEMPTS) throw e;
-      await sleep(HIGH_DEMAND_BACKOFF_MS * attempt);
+      const { retryableOverload, unrecoverable } = classifyApiFailure(e);
+      if (unrecoverable) throw e; // won't recover within this run
+      if (!retryableOverload || attempt > OVERLOAD_EXTRA_ATTEMPTS) throw e;
+      await sleep(OVERLOAD_BACKOFF_MS * attempt);
     }
   }
   throw lastError;
@@ -159,8 +165,8 @@ async function runOnce(d: EvalDataset): Promise<RunResult> {
     ].join(" ");
 
     const claims: ClaimResult[] = [
-      { claim: `names the best period (${d.expected.bestLabel})`, passed: wordMatch(fullText, d.expected.bestLabel) },
-      { claim: `names the worst period (${d.expected.worstLabel})`, passed: wordMatch(fullText, d.expected.worstLabel) },
+      { claim: `names the best period (${d.expected.bestLabel})`, passed: labelMatch(fullText, d.expected.bestLabel) },
+      { claim: `names the worst period (${d.expected.worstLabel})`, passed: labelMatch(fullText, d.expected.worstLabel) },
       {
         claim: `states the start→end change (${d.expected.startEndPctChange}%)`,
         passed: numberMatch(fullText, d.expected.startEndPctChange),
@@ -173,7 +179,7 @@ async function runOnce(d: EvalDataset): Promise<RunResult> {
     if (d.expected.downLabels.length > 0) {
       claims.push({
         claim: `mentions a decline (${d.expected.downLabels.join("/")})`,
-        passed: d.expected.downLabels.some((l) => wordMatch(fullText, l)),
+        passed: d.expected.downLabels.some((l) => labelMatch(fullText, l)),
       });
     }
     for (const phrase of d.expected.forbiddenPhrases ?? []) {

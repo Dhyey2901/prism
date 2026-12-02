@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { generateText } from "ai";
-import { google } from "@ai-sdk/google";
+import { generateText, APICallError } from "ai";
+import { groq } from "@ai-sdk/groq";
 import { buildAnalysisPrompt } from "@/lib/prompt";
 import { validateDatasetSummary, validateAnalysisResult } from "@/lib/validate";
 import { rateLimit, getClientKey } from "@/lib/rate-limit";
@@ -9,46 +9,42 @@ import { rateLimit, getClientKey } from "@/lib/rate-limit";
 // Anything near this cap means raw data is being sent — reject it.
 const MAX_BODY_BYTES = 256 * 1024;
 
-// Gemini 3.x models spend part of maxOutputTokens on hidden "thinking"
-// tokens before the visible answer — a low cap here was leaving too few
-// tokens for a chart-heavy JSON response and truncating it mid-object,
-// which is what the client's "AI returned an incomplete response" error
-// was actually seeing (finishReason "length", not a malformed model).
+// gpt-oss models spend part of maxOutputTokens on hidden "reasoning" tokens
+// before the visible answer — a low cap here was leaving too few tokens for
+// a chart-heavy JSON response and truncating it mid-object, which is what
+// the client's "AI returned an incomplete response" error was actually
+// seeing (finishReason "length", not a malformed model). This was true of
+// Gemini too — the fix carries over.
 const MAX_OUTPUT_TOKENS = 8192;
-const THINKING_BUDGET = 1024;
 
 // Two retries (3 attempts total) — cheap insurance against the occasional
-// MAX_TOKENS cutoff or non-JSON reply, and against a Gemini "high demand"
-// spike that outlasts a single backoff wait (a 2-attempt budget with one
-// 8s wait was still losing to spikes longer than ~8s — see
-// HIGH_DEMAND_BACKOFF_MS), without silently retrying forever on a real,
-// persistent failure.
+// MAX_TOKENS cutoff or non-JSON reply, and against a provider overload spike
+// that outlasts a single backoff wait (a 2-attempt budget with one 8s wait
+// was still losing to spikes longer than ~8s — see OVERLOAD_BACKOFF_MS),
+// without silently retrying forever on a real, persistent failure.
 const MAX_ATTEMPTS = 3;
 
 // Bounds a single generateText call so a hung attempt fails fast and moves
-// to the retry instead of silently eating the whole request budget. 25s
-// was too tight — live testing showed Gemini legitimately taking 25-35s
-// under normal (non-hung) load, so that cap was turning healthy-but-slow
-// generations into self-inflicted double-timeouts. Worst case is now
-// ~2x this, not unbounded — still a real improvement on no cap at all.
+// to the retry instead of silently eating the whole request budget.
 const PER_ATTEMPT_TIMEOUT_MS = 50_000;
 
-// Gemini's "high demand" 503 is transient but retrying it back-to-back
-// (the default, with no wait) just hits the same overload again — this is
-// the same fix already applied in scripts/eval/run.ts's generateWithBackoff.
-// The wait grows with each attempt (8s, then 16s) since a spike that
-// survives the first wait is likely to need longer than the same wait
-// again. A quota error reports a multi-hour retry delay, so don't burn a
-// later attempt's timeout waiting on something that won't recover this
-// request.
-const HIGH_DEMAND_BACKOFF_MS = 8000;
+// A 429/503 from the provider is usually transient but retrying it
+// back-to-back (the default, with no wait) just hits the same overload
+// again — confirmed on Gemini via prod logs, and the same shape of error
+// (shared free-tier capacity) applies to Groq. The wait grows with each
+// attempt (8s, then 16s) since a spike that survives the first wait is
+// likely to need longer than the same wait again. A message naming an
+// hours/days-long retry delay (a hard quota reset, not a capacity blip)
+// won't recover within this request, so don't burn a later attempt's
+// timeout waiting on it.
+const OVERLOAD_BACKOFF_MS = 8000;
 
-function isQuotaExceeded(message: string): boolean {
-  return /quota|RESOURCE_EXHAUSTED/i.test(message);
-}
-
-function isHighDemand(message: string): boolean {
-  return /high demand/i.test(message);
+function classifyApiFailure(e: unknown): { retryableOverload: boolean; unrecoverable: boolean } {
+  if (!APICallError.isInstance(e)) return { retryableOverload: false, unrecoverable: false };
+  if (/\b\d+\s*(hour|hours|day|days)\b/i.test(e.message)) {
+    return { retryableOverload: false, unrecoverable: true };
+  }
+  return { retryableOverload: e.statusCode === 429 || e.statusCode === 503, unrecoverable: false };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -107,14 +103,14 @@ export async function POST(req: NextRequest) {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
       const { text, finishReason, usage } = await generateText({
-        model: google("gemini-3.5-flash"),
+        model: groq("openai/gpt-oss-120b"),
         prompt,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         providerOptions: {
-          google: { thinkingConfig: { thinkingBudget: THINKING_BUDGET } },
+          groq: { reasoningEffort: "low", reasoningFormat: "hidden" },
         },
         // generateText's own default (maxRetries: 2, i.e. 3 attempts) was
-        // stacking with our retry loop — up to 6 real Gemini calls with no
+        // stacking with our retry loop — up to 6 real provider calls with no
         // per-call time bound, which is what was turning into 50s+ total
         // latency and occasional timeouts. We already retry at this level,
         // so let each individual attempt fail fast instead.
@@ -149,10 +145,10 @@ export async function POST(req: NextRequest) {
       const level = attempt < MAX_ATTEMPTS ? console.warn : console.error;
       level(`[/api/analyze] attempt ${attempt}/${MAX_ATTEMPTS} failed`, e);
 
-      const message = e instanceof Error ? e.message : String(e);
-      if (isQuotaExceeded(message)) break; // won't recover within this request
-      if (attempt < MAX_ATTEMPTS && isHighDemand(message)) {
-        await sleep(HIGH_DEMAND_BACKOFF_MS * attempt);
+      const { retryableOverload, unrecoverable } = classifyApiFailure(e);
+      if (unrecoverable) break; // won't recover within this request
+      if (attempt < MAX_ATTEMPTS && retryableOverload) {
+        await sleep(OVERLOAD_BACKOFF_MS * attempt);
       }
     }
   }

@@ -4,7 +4,7 @@
 
 const SITE_URL = process.env.HEALTH_CHECK_URL || "https://prismanalytics.app";
 // /api/analyze retries up to twice more server-side on a truncated/invalid
-// response or Gemini overload (3 attempts total, 50s timeout per attempt,
+// response or provider overload (3 attempts total, 50s timeout per attempt,
 // see app/api/analyze/route.ts), so a legitimate success can take up to
 // ~150s in the rare case all three attempts hang, plus overhead.
 const TIMEOUT_MS = 180_000;

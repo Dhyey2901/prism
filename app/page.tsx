@@ -107,7 +107,7 @@ export default function Home() {
         });
       }
 
-      // Stream complete — strip any markdown fences Gemini may add, parse and validate
+      // Stream complete — strip any markdown fences the model may add, parse and validate
       const json = accumulated
         .replace(/^```(?:json)?\s*/m, "")
         .replace(/\s*```\s*$/m, "")

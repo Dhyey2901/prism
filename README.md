@@ -8,7 +8,7 @@ AI-powered data reporting — turn raw spreadsheets into insights, charts, and e
 
 ## What It Does
 
-Upload a CSV or Excel file. Prism parses it entirely in your browser, sends only a compact statistical summary to Gemini 3.5 Flash, and streams back a structured analysis with:
+Upload a CSV or Excel file. Prism parses it entirely in your browser, sends only a compact statistical summary to Groq (gpt-oss-120b), and streams back a structured analysis with:
 
 - Executive summary (streamed live as it generates)
 - Key insights with specific numbers from your data
@@ -55,7 +55,7 @@ File drop
                           → Body size cap (256KB)
                           → Schema validation
                           → Prompt construction
-                                              → Gemini 3.5 Flash
+                                              → Groq (gpt-oss-120b)
                                               ← Stream text chunks
                         ← toTextStreamResponse()
   ← ReadableStream
@@ -94,28 +94,28 @@ File drop
 Claim accuracy is measured, not assumed: `npm run eval:accuracy` runs real AI analysis against 12 small, hand-checked datasets (steady trends, mid-series dips, tied deltas, negative values, outliers) and scores how many of the AI's narrative claims — best/worst period, start→end % change, declines — match ground truth that was frozen before the eval ever ran. See [scripts/eval](./scripts/eval).
 
 <!-- EVAL:ACCURACY -->
-**Claim accuracy:** 95.8% (46/48 checks) across 12 of 16 hand-checked test datasets (4 hit free-tier API rate limits this run) — see [scripts/eval](./scripts/eval).
+**Claim accuracy:** 96.5% mean (82/85 checks, openai/gpt-oss-120b) across 18 of 51 runs (17 datasets × 3, 33 hit API errors) — see [scripts/eval](./scripts/eval).
 <!-- /EVAL:ACCURACY -->
 
 ---
 
 ## Stack
 
-| Layer         | Technology                                              |
-| ------------- | ------------------------------------------------------- |
-| Framework     | Next.js 16 (App Router)                                 |
-| Styling       | Tailwind CSS v4 + Shadcn/ui                             |
-| Typography    | Geist Sans + Geist Mono                                 |
-| Animation     | Framer Motion                                           |
-| Charts        | Recharts                                                |
-| AI            | Gemini 3.5 Flash + text-embedding-004 (Vercel AI SDK)   |
-| Parsing       | Papaparse + exceljs (client-side)                       |
-| Export        | @react-pdf/renderer                                     |
-| Auth          | Clerk                                                   |
-| Database      | Neon Postgres + pgvector                                |
-| Rate limiting | Upstash Redis (distributed sliding window)              |
-| Testing       | Vitest — 103 tests across 7 files                       |
-| Hosting       | Vercel                                                  |
+| Layer         | Technology                                                    |
+| ------------- | -------------------------------------------------------------- |
+| Framework     | Next.js 16 (App Router)                                       |
+| Styling       | Tailwind CSS v4 + Shadcn/ui                                   |
+| Typography    | Geist Sans + Geist Mono                                       |
+| Animation     | Framer Motion                                                 |
+| Charts        | Recharts                                                      |
+| AI            | Groq gpt-oss-120b + Gemini text-embedding-004 (Vercel AI SDK) |
+| Parsing       | Papaparse + exceljs (client-side)                             |
+| Export        | @react-pdf/renderer                                           |
+| Auth          | Clerk                                                         |
+| Database      | Neon Postgres + pgvector                                      |
+| Rate limiting | Upstash Redis (distributed sliding window)                    |
+| Testing       | Vitest — 103 tests across 7 files                             |
+| Hosting       | Vercel                                                        |
 
 ---
 
@@ -152,7 +152,7 @@ lib/
   validate.ts             Request + response shape validation
   db.ts                   Neon Postgres queries (analyses + messages)
   rate-limit.ts           Distributed rate limiter via Upstash Redis (in-memory fallback for local dev)
-  embeddings.ts           Gemini text-embedding-004 wrapper + embeddingTextFromAnalysis helper
+  embeddings.ts           Gemini text-embedding-004 wrapper + embeddingTextFromAnalysis helper (still Gemini — Groq has no embedding models)
 
 types/index.ts            All shared TypeScript types
 __tests__/                Vitest unit tests — 103 tests across 7 files
@@ -188,7 +188,8 @@ Open [http://localhost:3000](http://localhost:3000).
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `GOOGLE_GENERATIVE_AI_API_KEY` | Yes | Gemini API key — [aistudio.google.com](https://aistudio.google.com) |
+| `GROQ_API_KEY` | Yes | Groq API key — [console.groq.com/keys](https://console.groq.com/keys). Powers analysis + chat |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | Yes | Gemini API key — [aistudio.google.com](https://aistudio.google.com). Only used for analysis-search embeddings |
 | `DATABASE_URL` | Yes | Neon Postgres connection string |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Yes | Clerk publishable key |
 | `CLERK_SECRET_KEY` | Yes | Clerk secret key |

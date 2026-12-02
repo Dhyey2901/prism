@@ -1,7 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 import { streamText } from "ai";
-import { google } from "@ai-sdk/google";
+import { groq } from "@ai-sdk/groq";
 import { getAnalysisById, getMessages, createMessage } from "@/lib/db";
 import { buildChatSystemPrompt } from "@/lib/prompt";
 import type { ModelMessage } from "ai";
@@ -51,14 +51,15 @@ export async function POST(req: Request, { params }: RouteContext) {
     }));
 
     const result = streamText({
-      model: google("gemini-3.5-flash"),
+      model: groq("openai/gpt-oss-120b"),
       system: buildChatSystemPrompt(analysis.filename, analysis.result),
       messages: aiMessages,
       // Chat replies are short (2-4 sentences per the system prompt), so
-      // truncation is unlikely, but cap thinking anyway for consistency
-      // with /api/analyze — see the comment there for why it matters.
+      // truncation is unlikely, but cap reasoning effort anyway for
+      // consistency with /api/analyze — see the comment there for why it
+      // matters.
       providerOptions: {
-        google: { thinkingConfig: { thinkingBudget: 512 } },
+        groq: { reasoningEffort: "low", reasoningFormat: "hidden" },
       },
       // No outer retry loop here (unlike /api/analyze), so this keeps the
       // SDK's own default retries but still bounds total latency.
