@@ -12,10 +12,11 @@ import { validateAnalysisResult } from "../lib/validate";
 
 const SITE_URL = process.env.HEALTH_CHECK_URL ?? "http://localhost:3000";
 const RUNS = Number(process.env.RUNS ?? 5);
-// /api/analyze retries once server-side (50s timeout per attempt), so a
-// legitimate success can take up to ~100s plus overhead — see
+// /api/analyze retries up to twice more server-side (3 attempts total,
+// 50s timeout per attempt), so a legitimate success can take up to ~150s
+// in the rare case all three attempts hang, plus overhead — see
 // app/api/analyze/route.ts and the same comment in health-check.mjs.
-const TIMEOUT_MS = 130_000;
+const TIMEOUT_MS = 180_000;
 
 const sampleRows = [
   { month: "Jan 2024", revenue: 142000, customers: 1240 },

@@ -17,10 +17,13 @@ const MAX_BODY_BYTES = 256 * 1024;
 const MAX_OUTPUT_TOKENS = 8192;
 const THINKING_BUDGET = 1024;
 
-// One retry on a truncated or malformed response — cheap insurance against
-// the occasional MAX_TOKENS cutoff or non-JSON reply, without silently
-// retrying forever on a real, persistent failure.
-const MAX_ATTEMPTS = 2;
+// Two retries (3 attempts total) — cheap insurance against the occasional
+// MAX_TOKENS cutoff or non-JSON reply, and against a Gemini "high demand"
+// spike that outlasts a single backoff wait (a 2-attempt budget with one
+// 8s wait was still losing to spikes longer than ~8s — see
+// HIGH_DEMAND_BACKOFF_MS), without silently retrying forever on a real,
+// persistent failure.
+const MAX_ATTEMPTS = 3;
 
 // Bounds a single generateText call so a hung attempt fails fast and moves
 // to the retry instead of silently eating the whole request budget. 25s
@@ -33,8 +36,11 @@ const PER_ATTEMPT_TIMEOUT_MS = 50_000;
 // Gemini's "high demand" 503 is transient but retrying it back-to-back
 // (the default, with no wait) just hits the same overload again — this is
 // the same fix already applied in scripts/eval/run.ts's generateWithBackoff.
-// A quota error reports a multi-hour retry delay, so don't burn the second
-// attempt's timeout waiting on something that won't recover this request.
+// The wait grows with each attempt (8s, then 16s) since a spike that
+// survives the first wait is likely to need longer than the same wait
+// again. A quota error reports a multi-hour retry delay, so don't burn a
+// later attempt's timeout waiting on something that won't recover this
+// request.
 const HIGH_DEMAND_BACKOFF_MS = 8000;
 
 function isQuotaExceeded(message: string): boolean {
@@ -146,7 +152,7 @@ export async function POST(req: NextRequest) {
       const message = e instanceof Error ? e.message : String(e);
       if (isQuotaExceeded(message)) break; // won't recover within this request
       if (attempt < MAX_ATTEMPTS && isHighDemand(message)) {
-        await sleep(HIGH_DEMAND_BACKOFF_MS);
+        await sleep(HIGH_DEMAND_BACKOFF_MS * attempt);
       }
     }
   }
