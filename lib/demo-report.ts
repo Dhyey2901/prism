@@ -7,7 +7,7 @@ export const demoReport: AnalysisResult = {
   summary:
     "Revenue grew steadily across 2024, climbing from $142K in January to $244K in December — a 72% increase. Customer count rose in lockstep from 1,240 to 1,789, while churn fell from 2.1% to 1.0%, suggesting retention efforts paid off as the customer base scaled. Profit margin expanded from 31% to 45% over the same period.",
   insights: [
-    "Revenue grew 72% year-over-year, from $142,000 in January to $244,000 in December.",
+    "Revenue grew 72% over 2024, from $142,000 in January to $244,000 in December.",
     "Churn rate more than halved, dropping from 2.1% to 1.0%, even as the customer base grew 44%.",
     "Profit margin expanded from 31% to 45%, indicating expenses grew slower than revenue.",
     "The strongest single-month growth came in March, with revenue up nearly 17% month-over-month (from $138,000 to $161,000).",
@@ -46,7 +46,7 @@ export const demoReport: AnalysisResult = {
         { month: "Oct", profit: 91000 },
         { month: "Dec", profit: 109000 },
       ],
-      insight: "Profit nearly tripled from Q1 to Q4, outpacing revenue growth as margins widened.",
+      insight: "Profit roughly doubled from Q1 ($146K) to Q4 ($299K), outpacing revenue growth as margins widened.",
     },
     {
       type: "line",
@@ -62,7 +62,7 @@ export const demoReport: AnalysisResult = {
         { month: "Nov", customers: 1704 },
         { month: "Dec", customers: 1789 },
       ],
-      insight: "Customer growth was consistent, with no month showing a decline.",
+      insight: "Customers grew 44% over the year, with small dips in Feb, May and Aug.",
     },
     {
       type: "area",
