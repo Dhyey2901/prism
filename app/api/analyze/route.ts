@@ -4,6 +4,7 @@ import { groq } from "@ai-sdk/groq";
 import { buildAnalysisPrompt } from "@/lib/prompt";
 import { validateDatasetSummary, validateAnalysisResult } from "@/lib/validate";
 import { rateLimit, getClientKey } from "@/lib/rate-limit";
+import { findContradictions, repairContradictions } from "@/lib/consistency";
 
 // A real DatasetSummary (20 sample rows + column metadata) is a few KB.
 // Anything near this cap means raw data is being sent — reject it.
@@ -129,12 +130,23 @@ export async function POST(req: NextRequest) {
       // malformed response should trigger the retry below, not reach the
       // client as a stream it can't parse.
       const json = stripFences(text);
-      validateAnalysisResult(JSON.parse(json));
+      const result = validateAnalysisResult(JSON.parse(json));
+
+      // The model occasionally claims a column "never declined" when the
+      // facts computed in code say it did. A retry costs another 25–35s
+      // and often repeats the claim, so swap the false sentence for the
+      // computed fact instead.
+      const contradictions = findContradictions(result, dataset.keyMetrics);
+      let body = text;
+      if (contradictions.length > 0) {
+        console.warn("[/api/analyze] replaced claims that contradict computed facts", contradictions);
+        body = JSON.stringify(repairContradictions(result, dataset.keyMetrics));
+      }
 
       const encoder = new TextEncoder();
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
-          controller.enqueue(encoder.encode(text));
+          controller.enqueue(encoder.encode(body));
           controller.close();
         },
       });
