@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { inferColumnType, buildSummary } from "@/lib/stats";
+import { inferColumnType, buildSummary, isNonAdditiveColumn } from "@/lib/stats";
 
 // ── inferColumnType ───────────────────────────────────────────────────────────
 
@@ -305,5 +305,40 @@ describe("buildSummary key metrics", () => {
     const { keyMetrics } = buildSummary(returnRows, "f.csv", 100);
     const range = keyMetrics.find((m) => m.label === "Return rate range");
     expect(range?.formatted).toBe("2.8%–2.9% (spread of 0.1%)");
+  });
+});
+
+// ── Rate-like columns (non-additive) ──────────────────────────────────────────
+
+describe("rate-like columns", () => {
+  const rows = [
+    { month: "Jan", customers: 1240, churn_rate: 2.1 },
+    { month: "Feb", customers: 1198, churn_rate: 2.4 },
+    { month: "Mar", customers: 1345, churn_rate: 1.8 },
+  ];
+
+  it("detects rate, margin and average columns but not plain counts", () => {
+    expect(isNonAdditiveColumn("churn_rate")).toBe(true);
+    expect(isNonAdditiveColumn("profit margin")).toBe(true);
+    expect(isNonAdditiveColumn("growthRate")).toBe(true);
+    expect(isNonAdditiveColumn("avg_order_value")).toBe(true);
+    expect(isNonAdditiveColumn("returns %")).toBe(true);
+    expect(isNonAdditiveColumn("revenue")).toBe(false);
+    expect(isNonAdditiveColumn("customers")).toBe(false);
+    expect(isNonAdditiveColumn("accurate")).toBe(false);
+    expect(isNonAdditiveColumn("corporate_sales")).toBe(false);
+  });
+
+  it("does not sum a rate column", () => {
+    const { keyMetrics } = buildSummary(rows, "f.csv", 100);
+    const labels = keyMetrics.map((m) => m.label);
+    expect(labels).not.toContain("Total churn_rate");
+    expect(labels).toContain("Average churn_rate");
+    expect(labels).toContain("Total customers");
+  });
+
+  it("does not divide a rate column by a count", () => {
+    const { keyMetrics } = buildSummary(rows, "f.csv", 100);
+    expect(keyMetrics.some((m) => /churn_rate rate|churn_rate per/i.test(m.label))).toBe(false);
   });
 });

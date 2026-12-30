@@ -88,6 +88,19 @@ const DENOMINATOR_NAME_PATTERNS = [
   /\bcount\b|\bqty\b|quantity/i,
 ];
 
+// Columns whose values are already a rate, ratio, margin or average. Summing
+// them ("Total churn_rate 19") or dividing them by a count ("churn_rate per
+// customer") produces numbers that look precise but mean nothing.
+const NON_ADDITIVE_WORD =
+  /(^|[_\s-])(rates?|ratios?|percent(age)?|pct|margin|average|avg|mean|median|score|per)([_\s-]|$)|%/i;
+// camelCase names such as growthRate or avgScore (case-sensitive on purpose,
+// so words like "accurate" don't match).
+const NON_ADDITIVE_CAMEL = /[a-z](Rate|Ratio|Pct|Percent|Margin|Avg|Mean|Score)$/;
+
+export function isNonAdditiveColumn(name: string): boolean {
+  return NON_ADDITIVE_WORD.test(name) || NON_ADDITIVE_CAMEL.test(name);
+}
+
 // Whether every period in the dataset falls within one calendar year —
 // used to stop the model from calling a Jan→Dec comparison "year-over-year".
 function computeTimeSpanFact(
@@ -174,8 +187,10 @@ function computeKeyMetrics(
     const maxEntry = present.reduce((a, b) => (b.v > a.v ? b : a));
     const minEntry = present.reduce((a, b) => (b.v < a.v ? b : a));
 
+    if (!isNonAdditiveColumn(name)) {
+      metrics.push({ label: `Total ${name}`, value: total, formatted: formatNumber(total) });
+    }
     metrics.push(
-      { label: `Total ${name}`, value: total, formatted: formatNumber(total) },
       { label: `Average ${name}`, value: average, formatted: formatNumber(average) },
       {
         label: `Highest ${name}`,
@@ -305,7 +320,7 @@ function computeKeyMetrics(
   // something, not just the two endpoints.
   let denominatorName: string | null = null;
   for (const pattern of DENOMINATOR_NAME_PATTERNS) {
-    const match = numericCols.find((c) => pattern.test(c.name));
+    const match = numericCols.find((c) => pattern.test(c.name) && !isNonAdditiveColumn(c.name));
     if (match) {
       denominatorName = match.name;
       break;
@@ -317,7 +332,7 @@ function computeKeyMetrics(
       const denomByIndex = new Map(denomSeries.map((p) => [p.i, p.v]));
       let ratiosAdded = 0;
       for (const { name } of numericCols) {
-        if (name === denominatorName || ratiosAdded >= 4) continue;
+        if (name === denominatorName || ratiosAdded >= 4 || isNonAdditiveColumn(name)) continue;
         const series = seriesByName.get(name);
         if (!series) continue;
 
